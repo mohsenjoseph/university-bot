@@ -9,35 +9,56 @@ class BotController extends Controller
 {
     private BotService $bot;
 
+    private array $callbackStateMap = [
+        'for_self'        => ['register_for_whom'],
+        'for_other'       => ['register_for_whom'],
+        'has_file'        => ['register_file'],
+        'no_file'         => ['register_file'],
+        'confirm_request' => ['confirm'],
+        'cancel_request'  => ['confirm', 'main_menu'],
+        'back_to_menu'    => ['viewing_requests','request_detail','request_replies','request_referrals','request_files','main_menu','confirm'],
+    ];
+
     public function __construct(BotService $bot)
     {
         $this->bot = $bot;
     }
 
-private array $callbackStateMap = [
-    'for_self'        => ['register_for_whom'],
-    'for_other'       => ['register_for_whom'],
-    'has_file'        => ['register_file'],
-    'no_file'         => ['register_file'],
-    'confirm_request' => ['confirm'],
-    'cancel_request'  => ['confirm', 'main_menu'],
-    'back_to_menu'    => ['viewing_requests', 'main_menu', 'confirm'],
-];
-
 private function validateCallback(string $callbackData, string $currentStep): bool
 {
-    // callback های wildcard (dept_ و req_page_)
-    if (str_starts_with($callbackData, 'dept_')) {
-        return $currentStep === 'register_department';
+    if (str_starts_with($callbackData,'dept_')) {
+        return $currentStep=='register_department';
     }
 
-    if (str_starts_with($callbackData, 'req_page_')) {
-        return $currentStep === 'viewing_requests';
+    if (str_starts_with($callbackData,'req_page_')) {
+        return in_array($currentStep,[
+            'viewing_requests',
+            'request_detail',
+            'request_replies',
+            'request_referrals',
+            'request_files'
+        ]);
     }
 
-    // callback های ثابت
-    $allowedSteps = $this->callbackStateMap[$callbackData] ?? [];
-    return in_array($currentStep, $allowedSteps);
+    if (str_starts_with($callbackData,'request_detail_')) {
+        return true;
+    }
+
+    if (str_starts_with($callbackData,'request_replies_')) {
+        return true;
+    }
+
+    if (str_starts_with($callbackData,'request_referrals_')) {
+        return true;
+    }
+
+    if (str_starts_with($callbackData,'request_files_')) {
+        return true;
+    }
+
+    $allowedSteps=$this->callbackStateMap[$callbackData]??[];
+
+    return in_array($currentStep,$allowedSteps);
 }
 
 public function handle(Request $request)
@@ -131,6 +152,43 @@ private function handleCallback($callback): void
         // فقط اطلاع‌رسانی — شماره توی متن دکمه هست
         return;
     }
+
+    if (str_starts_with($data, 'request_detail_')) {
+        $this->showRequestDetail(
+            $chatId,
+            $baleId,
+            (int)str_replace('request_detail_', '', $data)
+        );
+        return;
+    }
+
+    if (str_starts_with($data, 'request_replies_')) {
+        $this->showReplies(
+            $chatId,
+            $baleId,
+            (int)str_replace('request_replies_', '', $data)
+        );
+        return;
+    }
+
+    if (str_starts_with($data, 'request_referrals_')) {
+        $this->showReferrals(
+            $chatId,
+            $baleId,
+            (int)str_replace('request_referrals_', '', $data)
+        );
+        return;
+    }
+
+    if (str_starts_with($data, 'request_files_')) {
+        $this->showFiles(
+            $chatId,
+            $baleId,
+            (int)str_replace('request_files_', '', $data)
+        );
+        return;
+    }
+
     match($data) {
         'for_self'        => $this->handleForSelf($chatId, $baleId),
         'for_other'       => $this->handleForOther($chatId, $baleId),
@@ -309,13 +367,7 @@ private function showRequestPage(int $chatId, int $baleId, \App\Models\RequestMo
 {
     $this->deletePreviousBotMessage($chatId, $baleId);
 
-    $status = match($req->status) {
-        'pending'  => '⏳ در انتظار بررسی',
-        'seen'     => '👁 مشاهده شده',
-        'answered' => '✅ پاسخ داده شده',
-        'referred' => '↪️ ارجاع داده شده',
-        default    => '❓ نامشخص',
-    };
+    $status=$this->requestStatus($req->status);
 
     $jalaliDate = \Morilog\Jalali\Jalalian::fromDateTime($req->created_at)
         ->format('Y/m/d H:i');
@@ -343,8 +395,32 @@ private function showRequestPage(int $chatId, int $baleId, \App\Models\RequestMo
     $text .= "➖➖➖➖➖➖➖➖\n";
     $text .= "📝 متن درخواست:\n{$req->body}";
 
+
+    $buttons=[];
+
+    $buttons[]=[
+        [
+            'text'=>'👁 جزئیات',
+            'callback_data'=>'request_detail_'.$req->id
+        ],
+        [
+            'text'=>'💬 پاسخ‌ها',
+            'callback_data'=>'request_replies_'.$req->id
+        ]
+        ];
+
+    $buttons[]=[
+            [
+                'text'=>'🔄 گردش درخواست',
+                'callback_data'=>'request_referrals_'.$req->id
+            ],
+            [
+                'text'=>'📎 فایل‌ها',
+                'callback_data'=>'request_files_'.$req->id
+            ]
+        ];
+
     // دکمه‌های صفحه‌بندی
-    $buttons = [];
     $nav     = [];
 
     if ($page > 0) {
@@ -369,6 +445,7 @@ private function showRequestPage(int $chatId, int $baleId, \App\Models\RequestMo
     $buttons[] = [['text' => '🏠 بازگشت به منو', 'callback_data' => 'back_to_menu']];
 
     $msgId = $this->bot->sendInlineMessage($chatId, $text, $buttons);
+    
     $this->saveLastMessageId($baleId, $msgId);
 }
 
@@ -563,7 +640,7 @@ private function handleContact_received(int $chatId, int $baleId, array $contact
     $phone = $contact['phone_number'];
     // اگه بدون 0 بود اضافه کن
     if (!str_starts_with($phone, '0')) {
-        $phone = '0' . ltrim($phone, '+98');
+        $phone = '0' . ltrim($phone, '98');
     }
 
     \App\Models\User::where('bale_id', $baleId)->update(['phone' => $phone]);
@@ -610,7 +687,7 @@ private function confirmRequest(int $chatId, int $baleId): void
 
     $this->bot->sendMessage($chatId,
         "✅ درخواست شما با موفقیت ثبت شد.\n\n" .
-        "🔖 کد پیگیری: <code>{$trackingCode}</code>\n\n" .
+        "🔖 کد پیگیری: {$trackingCode}\n\n" .
         "با استفاده از این کد می‌توانید وضعیت درخواست خود را پیگیری کنید."
     );
     $this->bot->sendMainMenu($chatId);
@@ -634,44 +711,415 @@ private function getDepartmentId(string $departmentName): ?int
                                    ->first();
     return $dept?->id;
 }
-private function deletePreviousBotMessage(int $chatId, int $baleId): void
+    private function deletePreviousBotMessage(int $chatId, int $baleId): void
+    {
+        $session = $this->bot->getSession($baleId);
+        $data    = $session->data ?? [];
+
+        if (!empty($data['last_message_id'])) {
+            $this->bot->deleteMessage($chatId, $data['last_message_id']);
+        }
+    }
+
+    private function saveLastMessageId(int $baleId, ?int $messageId): void
+    {
+        if (!$messageId) return;
+
+        $session = $this->bot->getSession($baleId);
+        $data    = $session->data ?? [];
+        $data['last_message_id'] = $messageId;
+        $this->bot->updateStep($baleId, $session->step, $data);
+    }
+
+    private function restoreCurrentStep(int $chatId, int $baleId, $session): void
+    {
+        match($session->step) {
+            'register_for_whom'    => $this->handleRegister($chatId, $baleId),
+            'register_other_phone' => $this->bot->sendMessage($chatId, '📱 لطفاً شماره موبایل شخص مورد نظر را وارد کنید:'),
+            'register_other_student',
+            'register_student_number' => $this->bot->sendMessage($chatId, '🎓 لطفاً شماره دانشجویی را وارد کنید:'),
+            'register_department'  => $this->sendDepartmentMenu($chatId),
+            'register_body'        => $this->bot->sendMessage($chatId, '📝 لطفاً متن درخواست خود را وارد کنید:'),
+            'register_file'        => $this->bot->sendInlineMessage($chatId, '📎 آیا فایل پیوستی دارید؟', [
+                [
+                    ['text' => '📎 بله، فایل دارم', 'callback_data' => 'has_file'],
+                    ['text' => '✅ خیر، ادامه بده',  'callback_data' => 'no_file'],
+                ]
+            ]),
+            'confirm'              => $this->showConfirmation($chatId, $baleId, $session->data ?? []),
+            'viewing_requests'     => $this->handlePrevious($chatId, $baleId),
+            default                => $this->bot->sendMainMenu($chatId),
+        };
+    }
+    private function showRequestDetail(int $chatId,int $baleId,int $requestId): void{
+        try{
+            $req = $this->getUserRequest(
+            $baleId,
+            $requestId,
+            [
+                'department',
+                'files',
+                'assignedExpert'
+            ]
+        );
+} catch (\Exception $e) {
+
+    if ($e->getMessage() === 'REQUEST_ACCESS_DENIED') {
+
+        $this->bot->sendMessage(
+            $chatId,
+            '❌ شما به این درخواست دسترسی ندارید.'
+        );
+
+        return;
+    }
+
+    throw $e;
+}
+        $status=$this->requestStatus($req->status);
+
+        $date=\Morilog\Jalali\Jalalian::fromDateTime($req->created_at)
+            ->format('Y/m/d H:i');
+
+        $text="📄 جزئیات درخواست\n";
+        $text.="━━━━━━━━━━━━━━\n";
+        $text.="🔖 {$req->tracking_code}\n";
+        $text.="🏛 ".$req->department?->name."\n";
+        $text.="📊 {$status}\n";
+        $text.="👨‍💼 ".($req->assignedExpert?->name??'---')."\n";
+        $text.="📅 {$date}\n";
+        $text.="━━━━━━━━━━━━━━\n";
+        $text.=$req->body;
+
+        $this->updateCurrentMessage(
+    $chatId,
+    $baleId,
+    $text,
+    $this->requestButtons($requestId)
+
+);
+
+        $this->bot->updateStep($baleId,'request_detail');
+    }
+
+    private function showReplies(int $chatId,int $baleId,int $requestId): void
+    {
+
+try{
+    $req = $this->getUserRequest(
+    $baleId,
+    $requestId,
+    [
+        'replies.expert'
+    ]
+);
+} catch (\Exception $e) {
+
+    if ($e->getMessage() === 'REQUEST_ACCESS_DENIED') {
+
+        $this->bot->sendMessage(
+            $chatId,
+            '❌ شما به این درخواست دسترسی ندارید.'
+        );
+
+        return;
+    }
+
+    throw $e;
+}
+        if($req->replies->isEmpty()){
+
+            $this->updateCurrentMessage(
+    $chatId,
+    $baleId,
+     "💬 هنوز پاسخی ثبت نشده است.",
+
+                [[
+                    [
+                        'text'=>'⬅️ بازگشت',
+                        'callback_data'=>'request_detail_'.$requestId
+                    ]
+                ]]
+);
+
+            return;
+        }
+
+        $text="💬 پاسخ های درخواست\n";
+        $text.="━━━━━━━━━━━━━━\n\n";
+
+        foreach($req->replies as $reply){
+
+            $date=\Morilog\Jalali\Jalalian::fromDateTime($reply->created_at)
+                ->format('Y/m/d H:i');
+
+            $expert=$reply->expert?->name??'کارشناس';
+
+            $text.="👨‍💼 {$expert}\n";
+            $text.="🕒 {$date}\n\n";
+            $text.=$reply->body."\n\n";
+            $text.="────────────────\n\n";
+
+        }
+
+        $this->updateCurrentMessage(
+    $chatId,
+    $baleId,
+    $text,
+    $this->requestButtons($requestId)
+
+);
+        $this->bot->updateStep($baleId,'request_replies');
+
+    }    
+
+    private function showReferrals(int $chatId,int $baleId,int $requestId): void
+    {
+
+       try{
+         $req = $this->getUserRequest(
+            $baleId,
+            $requestId,
+            [
+                'referrals.fromExpert',
+                'referrals.toExpert'
+            ]
+        );
+} catch (\Exception $e) {
+
+    if ($e->getMessage() === 'REQUEST_ACCESS_DENIED') {
+
+        $this->bot->sendMessage(
+            $chatId,
+            '❌ شما به این درخواست دسترسی ندارید.'
+        );
+
+        return;
+    }
+
+    throw $e;
+}
+        if($req->referrals->isEmpty()){
+
+            $this->updateCurrentMessage(
+    $chatId,
+    $baleId,
+    "🔄 این درخواست تاکنون ارجاع نشده است.",
+
+    $this->requestButtons($requestId)
+
+
+);
+            return;
+
+        }
+
+        $text="🔄 گردش درخواست\n";
+        $text.="━━━━━━━━━━━━━━\n\n";
+
+        foreach($req->referrals as $ref){
+
+            $date=\Morilog\Jalali\Jalalian::fromDateTime($ref->created_at)
+                ->format('Y/m/d H:i');
+
+            $text.="👤 ".($ref->fromExpert->name??'سیستم')."\n";
+            $text.="⬇️\n";
+            $text.="👤 ".$ref->toExpert->name."\n";
+            $text.="🕒 {$date}\n";
+
+            if($ref->note){
+
+                $text.="📝 {$ref->note}\n";
+
+            }
+
+            $text.="────────────────\n";
+
+        }
+
+        $this->updateCurrentMessage(
+    $chatId,
+    $baleId,
+    $text,
+    $this->requestButtons($requestId)
+
+);
+
+        $this->bot->updateStep($baleId,'request_referrals');
+
+    }   
+
+    private function showFiles(int $chatId,int $baleId,int $requestId): void
+    {
+
+        try {
+                $req = $this->getUserRequest(
+                $baleId,
+                $requestId,
+                [
+                    'files'
+                ]
+            );
+        } catch (\Exception $e) {
+
+    if ($e->getMessage() === 'REQUEST_ACCESS_DENIED') {
+
+        $this->bot->sendMessage(
+            $chatId,
+            '❌ شما به این درخواست دسترسی ندارید.'
+        );
+
+        return;
+    }
+
+    throw $e;
+}
+
+        if($req->files->isEmpty()){
+
+        $this->updateCurrentMessage(
+            $chatId,
+            $baleId,
+            "📎 این درخواست فایل پیوست ندارد.",
+            $this->requestButtons($requestId)
+        );
+            return;
+
+        }
+
+
+        $text="📎 فایل های درخواست\n\n";
+        
+        $this->updateCurrentMessage(
+            $chatId,
+            $baleId,
+            $text,
+            $this->requestButtons($requestId)
+        );
+
+        foreach ($req->files as $file) {
+
+            if ($file->file_type == 'bale_file') {
+
+                $this->bot->sendDocument(
+                    $chatId,
+                    $file->file_path,
+                    $file->file_name
+                );
+
+            }
+
+        }
+
+        $this->bot->updateStep($baleId,'request_files');
+
+    }
+
+private function updateCurrentMessage(
+    int $chatId,
+    int $baleId,
+    string $text,
+    array $buttons
+): void
 {
     $session = $this->bot->getSession($baleId);
     $data    = $session->data ?? [];
 
+    // حذف پیام قبلی
     if (!empty($data['last_message_id'])) {
         $this->bot->deleteMessage($chatId, $data['last_message_id']);
     }
+
+    // ارسال پیام جدید
+    $msgId = $this->bot->sendInlineMessage(
+        $chatId,
+        $text,
+        $buttons
+    );
+
+    // ذخیره message id جدید
+    $data['last_message_id'] = $msgId;
+
+    $this->bot->updateStep(
+        $baleId,
+        $session->step,
+        $data
+    );
+}   
+
+private function requestButtons(
+    int $requestId
+):array
+{
+
+return [
+
+[
+[
+'text'=>'👁 جزئیات',
+'callback_data'=>'request_detail_'.$requestId
+],
+[
+'text'=>'💬 پاسخ‌ها',
+'callback_data'=>'request_replies_'.$requestId
+]
+],
+
+[
+[
+'text'=>'🔄 گردش',
+'callback_data'=>'request_referrals_'.$requestId
+],
+[
+'text'=>'📎 فایل‌ها',
+'callback_data'=>'request_files_'.$requestId
+]
+],
+
+[
+[
+'text'=>'🏠 بازگشت',
+'callback_data'=>'back_to_menu'
+]
+]
+
+];
+
 }
 
-private function saveLastMessageId(int $baleId, ?int $messageId): void
+private function requestStatus(string $status): string
 {
-    if (!$messageId) return;
+    return match($status){
 
-    $session = $this->bot->getSession($baleId);
-    $data    = $session->data ?? [];
-    $data['last_message_id'] = $messageId;
-    $this->bot->updateStep($baleId, $session->step, $data);
-}
+        'pending'=>'🟡 در انتظار بررسی',
 
-private function restoreCurrentStep(int $chatId, int $baleId, $session): void
-{
-    match($session->step) {
-        'register_for_whom'    => $this->handleRegister($chatId, $baleId),
-        'register_other_phone' => $this->bot->sendMessage($chatId, '📱 لطفاً شماره موبایل شخص مورد نظر را وارد کنید:'),
-        'register_other_student',
-        'register_student_number' => $this->bot->sendMessage($chatId, '🎓 لطفاً شماره دانشجویی را وارد کنید:'),
-        'register_department'  => $this->sendDepartmentMenu($chatId),
-        'register_body'        => $this->bot->sendMessage($chatId, '📝 لطفاً متن درخواست خود را وارد کنید:'),
-        'register_file'        => $this->bot->sendInlineMessage($chatId, '📎 آیا فایل پیوستی دارید؟', [
-            [
-                ['text' => '📎 بله، فایل دارم', 'callback_data' => 'has_file'],
-                ['text' => '✅ خیر، ادامه بده',  'callback_data' => 'no_file'],
-            ]
-        ]),
-        'confirm'              => $this->showConfirmation($chatId, $baleId, $session->data ?? []),
-        'viewing_requests'     => $this->handlePrevious($chatId, $baleId),
-        default                => $this->bot->sendMainMenu($chatId),
+        'seen'=>'👀 مشاهده شده',
+
+        'referred'=>'🔄 ارجاع شده',
+
+        'answered'=>'✅ پاسخ داده شده',
+
+        'closed'=>'🔒 مختومه',
+
+        default => '❓'
+
     };
 }
+
+private function getUserRequest(int $baleId, int $requestId, array $relations = [])
+{
+    $user = \App\Models\User::where('bale_id', $baleId)->firstOrFail();
+
+    $request = \App\Models\RequestModel::with($relations)
+        ->where('id', $requestId)
+        ->where('requester_id', $user->id)
+        ->first();
+
+    if (!$request) {
+        throw new \Exception('REQUEST_ACCESS_DENIED');
+    }
+
+    return $request;
+}
+
 }

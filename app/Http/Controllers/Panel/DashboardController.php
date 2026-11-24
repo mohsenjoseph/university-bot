@@ -46,27 +46,64 @@ class DashboardController extends Controller
 
     public function show($id)
     {
-        $user    = Auth::user();
-        $request = RequestModel::with(['requester', 'department', 'assignedExpert', 'files', 'replies.expert', 'referrals.fromExpert', 'referrals.toExpert'])
-            ->findOrFail($id);
+        $user = Auth::user();
 
+        $request = RequestModel::with([
+            'requester',
+            'department',
+            'assignedExpert',
+            'files',
+            'replies.expert',
+            'referrals.fromExpert',
+            'referrals.toExpert'
+        ])->findOrFail($id);
+
+        /*
+        |--------------------------------------------------------------------------
+        | Access Control
+        |--------------------------------------------------------------------------
+        | Admin:
+        |   - دسترسی به همه درخواست‌ها
+        |
+        | Expert:
+        |   - درخواست‌های واحد خود
+        |   - درخواست‌هایی که در حال حاضر به او اختصاص یافته
+        |   - درخواست‌هایی که در هر مرحله به او ارجاع شده‌اند
+        |--------------------------------------------------------------------------
+        */
         if ($user->role === 'expert') {
-            $belongsToDept = (int) $request->department_id === (int) $user->department_id;
-            $assignedToMe  = (int) $request->assigned_expert_id === (int) $user->id;
 
-            if (!$belongsToDept && !$assignedToMe) {
+            $belongsToDept = (int) $request->department_id === (int) $user->department_id;
+
+            $assignedToMe = (int) $request->assigned_expert_id === (int) $user->id;
+
+            $wasReferredToMe = $request->referrals
+                ->contains(fn ($referral) => (int) $referral->to_expert_id === (int) $user->id);
+
+            if (!($belongsToDept || $assignedToMe || $wasReferredToMe)) {
                 abort(403, 'شما به این درخواست دسترسی ندارید.');
             }
         }
 
-        if (is_null($request->assigned_expert_id) && (int) $request->department_id === (int) $user->department_id) {
+        // اولین مشاهده توسط کارشناس واحد
+        if (
+            is_null($request->assigned_expert_id) &&
+            (int) $request->department_id === (int) $user->department_id
+        ) {
             $request->update([
                 'status'             => 'seen',
                 'assigned_expert_id' => $user->id,
                 'seen_at'            => now(),
             ]);
-        } elseif (is_null($request->seen_at) && (int) $request->assigned_expert_id === (int) $user->id) {
-            $request->update(['seen_at' => now()]);
+        }
+        // اولین مشاهده توسط کارشناس مسئول
+        elseif (
+            is_null($request->seen_at) &&
+            (int) $request->assigned_expert_id === (int) $user->id
+        ) {
+            $request->update([
+                'seen_at' => now(),
+            ]);
         }
 
         $experts = \App\Models\User::where('role', 'expert')

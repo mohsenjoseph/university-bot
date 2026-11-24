@@ -122,4 +122,88 @@ public function deleteMessage(int $chatId, int $messageId): void
         'message_id' => $messageId,
     ]);
 }
+
+/**
+ * ارسال فایل (سند) به چت
+ *
+ * @param int $chatId شناسه چت
+ * @param string $filePath مسیر فایل یا file_id
+ * @param string $fileName نام نمایشی فایل
+ * @return int|null message_id پیام ارسال‌شده
+ */
+public function sendDocument(int $chatId, string $filePath, string $fileName): ?int
+{
+    $endpoint = 'sendMessage'; // یا endpoint مخصوص ارسال فایل در API شما
+    
+    // اگر filePath یک file_id است (مثلاً از بال دریافت شده)
+    if (str_starts_with($filePath, 'file_') || is_numeric($filePath)) {
+        // استفاده از file_id مستقیم
+        $data = [
+            'chat_id' => $chatId,
+            'document' => $filePath,
+            'caption' => $fileName,
+        ];
+    } else {
+        // اگر مسیر فایل روی سرور است
+        $fullPath = storage_path($filePath);
+        
+        if (!file_exists($fullPath)) {
+            \Log::error('File not found for sendDocument', [
+                'chatId' => $chatId,
+                'filePath' => $filePath,
+                'fileName' => $fileName,
+            ]);
+            return null;
+        }
+        
+        // ارسال فایل با cURL یا HTTP client
+        return $this->sendFileWithMultipart($chatId, $fullPath, $fileName);
+    }
+    
+    $result = $this->bot->call($endpoint, $data);
+    
+    return $result['result']['message_id'] ?? null;
+}
+
+/**
+ * ارسال فایل با multipart/form-data
+ */
+private function sendFileWithMultipart(int $chatId, string $filePath, string $fileName): ?int
+{
+    $client = new \GuzzleHttp\Client();
+    
+    try {
+        $response = $client->post($this->getApiUrl() . 'sendDocument', [
+            'multipart' => [
+                [
+                    'name' => 'chat_id',
+                    'contents' => (string) $chatId,
+                ],
+                [
+                    'name' => 'document',
+                    'contents' => fopen($filePath, 'r'),
+                    'filename' => basename($fileName),
+                ],
+                [
+                    'name' => 'caption',
+                    'contents' => $fileName,
+                ],
+            ],
+        ]);
+        
+        $result = json_decode($response->getBody()->getContents(), true);
+        
+        return $result['result']['message_id'] ?? null;
+        
+    } catch (\Exception $e) {
+        \Log::error('Error sending document', [
+            'chatId' => $chatId,
+            'filePath' => $filePath,
+            'fileName' => $fileName,
+            'error' => $e->getMessage(),
+        ]);
+        
+        return null;
+    }
+}
 }
